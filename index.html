@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f3b57">
+<title>Fichaje</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  :root { --azul:#1f3b57; --verde:#1e8e3e; --rojo:#c5221f; --ambar:#e37400; --gris:#5f6368; --fondo:#f4f6f8; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--fondo); color:#202124; }
+  header { background:var(--azul); color:#fff; padding:14px 16px calc(14px) 16px; padding-top:calc(14px + env(safe-area-inset-top)); }
+  header h1 { margin:0; font-size:20px; }
+  #reloj { font-size:34px; font-weight:700; letter-spacing:1px; margin-top:4px; }
+  #fecha { opacity:.85; font-size:14px; }
+  main { padding:12px; max-width:560px; margin:0 auto; }
+  .card { background:#fff; border-radius:12px; padding:14px; margin-bottom:12px; box-shadow:0 1px 3px rgba(0,0,0,.12); }
+  #estado { font-size:18px; font-weight:700; }
+  #estado.fuera { color:var(--gris); } #estado.trabajando { color:var(--verde); } #estado.pausa { color:var(--ambar); }
+  #horasHoy { color:var(--gris); margin-top:4px; }
+  .botones { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  button { font:inherit; border:0; border-radius:10px; padding:16px 10px; font-size:17px; font-weight:700; color:#fff; cursor:pointer; }
+  button:disabled { opacity:.3; }
+  .b-entrada { background:var(--verde); } .b-salida { background:var(--rojo); }
+  .b-pausa { background:var(--ambar); } .b-finpausa { background:#8a5a00; }
+  .b-foto { background:var(--azul); grid-column:1 / span 2; }
+  .b-sec { background:#e8eaed; color:#202124; font-weight:600; padding:12px; font-size:15px; }
+  .enlace { background:none; color:var(--azul); text-decoration:underline; padding:8px 0; font-weight:500; font-size:15px; }
+  .fila { display:flex; gap:8px; flex-wrap:wrap; }
+  .fila > * { flex:1; }
+  h2 { font-size:16px; margin:0 0 8px; }
+  .dia { font-weight:700; margin:10px 0 4px; color:var(--azul); }
+  .ev { border-left:4px solid var(--gris); padding:6px 8px; margin:6px 0; background:#fafafa; border-radius:4px; font-size:14px; }
+  .ev.entrada { border-color:var(--verde); } .ev.salida { border-color:var(--rojo); }
+  .ev.pausa_inicio, .ev.pausa_fin { border-color:var(--ambar); } .ev.anotacion { border-color:var(--azul); }
+  .ev .t { font-weight:700; } .ev .m { color:var(--gris); font-size:12px; word-break:break-all; }
+  .ev img { max-width:100%; border-radius:6px; margin-top:6px; display:block; }
+  .ev a { color:var(--azul); }
+  dialog { border:0; border-radius:14px; width:min(94vw,520px); padding:16px; }
+  dialog::backdrop { background:rgba(0,0,0,.5); }
+  label { display:block; margin:10px 0 4px; font-weight:600; font-size:15px; }
+  select, input[type=text], input[type=datetime-local], textarea { width:100%; font:inherit; padding:10px; border:1px solid #c4c7c5; border-radius:8px; background:#fff; }
+  textarea { min-height:60px; }
+  #previa { max-width:100%; border-radius:8px; margin-top:8px; display:none; }
+  #aviso { display:none; position:fixed; left:12px; right:12px; bottom:calc(16px + env(safe-area-inset-bottom)); background:#202124; color:#fff; padding:14px; border-radius:10px; z-index:10; text-align:center; font-size:15px; }
+  .peq { font-size:13px; color:var(--gris); }
+  .ok { color:var(--verde); font-weight:700; } .mal { color:var(--rojo); font-weight:700; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Fichaje personal</h1>
+  <div id="reloj">--:--:--</div>
+  <div id="fecha"></div>
+</header>
+<main>
+  <div class="card">
+    <div id="estado" class="fuera">Cargando…</div>
+    <div id="horasHoy"></div>
+    <div id="avisoCopia" class="peq"></div>
+  </div>
+
+  <div class="card">
+    <div class="botones">
+      <button class="b-entrada" id="bEntrada">ENTRADA</button>
+      <button class="b-salida" id="bSalida">SALIDA</button>
+      <button class="b-pausa" id="bPausa">INICIO PAUSA</button>
+      <button class="b-finpausa" id="bFinPausa">FIN PAUSA</button>
+      <button class="b-foto" id="bFoto">📷 FOTO / ANOTACIÓN</button>
+    </div>
+    <button class="enlace" id="bOlvido">¿Se te olvidó fichar? Anótalo aquí</button>
+  </div>
+
+  <div class="card">
+    <h2>Historial</h2>
+    <div id="historial"></div>
+    <button class="b-sec" id="bMas" style="width:100%;display:none">Ver días anteriores</button>
+  </div>
+
+  <div class="card">
+    <h2>Seguridad y copias</h2>
+    <div class="fila">
+      <button class="b-sec" id="bVerificar">Comprobar registro</button>
+      <button class="b-sec" id="bExportar">Guardar copia</button>
+    </div>
+    <div id="resVerif" class="peq" style="margin-top:8px"></div>
+    <p class="peq">Los datos se guardan solo en este móvil. Cada registro lleva una huella (SHA‑256) encadenada con la anterior: si alguien cambiara o borrara un registro, «Comprobar registro» lo detectaría. Haz «Guardar copia» cada semana y guárdala en Google Drive.</p>
+    <button class="enlace" id="bRestaurar">Recuperar una copia (móvil nuevo)</button>
+    <input type="file" id="fRestaurar" accept=".zip,application/zip" hidden>
+    <p class="peq" id="version"></p>
+  </div>
+</main>
+
+<dialog id="dFoto">
+  <h2>Foto / anotación</h2>
+  <button class="b-sec" id="bHacerFoto" style="width:100%">📷 Hacer foto (opcional)</button>
+  <input type="file" id="fFoto" accept="image/*" capture="environment" hidden>
+  <img id="previa" alt="">
+  <label for="sLugar">Lugar</label>
+  <select id="sLugar">
+    <option value="">—</option>
+    <option>Taller / nave de la empresa</option>
+    <option>Obra / casa de cliente</option>
+    <option>Desplazamiento</option>
+    <option>Otro</option>
+  </select>
+  <input type="text" id="tLugar" placeholder="Dirección o nombre del cliente (opcional)" style="margin-top:6px">
+  <label for="sDescanso">¿Has podido descansar?</label>
+  <select id="sDescanso"><option value="">—</option><option>Sí</option><option>No</option><option>Solo en parte</option></select>
+  <label for="sComida">¿Comida pagada por la empresa?</label>
+  <select id="sComida"><option value="">—</option><option>Sí</option><option>No</option></select>
+  <label for="tNota">Nota</label>
+  <textarea id="tNota" placeholder="Qué ha pasado, quién te lo ha pedido…"></textarea>
+  <div class="fila" style="margin-top:12px">
+    <button class="b-sec" id="bCancelarFoto">Cancelar</button>
+    <button class="b-foto" id="bGuardarFoto" style="grid-column:auto">Guardar</button>
+  </div>
+</dialog>
+
+<dialog id="dOlvido">
+  <h2>Fichaje olvidado</h2>
+  <p class="peq">Quedará marcado como «anotado más tarde», con la hora real en que lo escribes. Así es honesto y creíble.</p>
+  <label for="sOlvTipo">¿Qué se te olvidó?</label>
+  <select id="sOlvTipo">
+    <option value="entrada">Entrada</option>
+    <option value="salida">Salida</option>
+    <option value="pausa_inicio">Inicio de pausa</option>
+    <option value="pausa_fin">Fin de pausa</option>
+  </select>
+  <label for="tOlvHora">¿A qué hora fue?</label>
+  <input type="datetime-local" id="tOlvHora">
+  <label for="tOlvNota">Motivo / nota</label>
+  <textarea id="tOlvNota"></textarea>
+  <div class="fila" style="margin-top:12px">
+    <button class="b-sec" id="bCancelarOlv">Cancelar</button>
+    <button class="b-foto" id="bGuardarOlv" style="grid-column:auto">Guardar</button>
+  </div>
+</dialog>
+
+<div id="aviso"></div>
+<script src="app.js"></script>
+</body>
+</html>

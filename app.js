@@ -1,6 +1,6 @@
 'use strict';
 // Fichaje personal: registro de solo-añadir con cadena de huellas SHA-256.
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const DB_NAME = 'fichaje';
 const GENESIS = '0'.repeat(64);
 const FIELDS = ['seq', 'type', 'ts', 'tz', 'lat', 'lon', 'acc', 'gpsTs', 'gpsError',
@@ -258,8 +258,8 @@ function pintarMeses(porDia) {
 }
 
 // ---------- Tarjeta visual de cada día ----------
-// Jornada esperada en minutos: lunes-jueves 8:00-13:00 + 14:30-17:30 (8 h), viernes 8:00-14:00 (6 h).
-const JORNADA_MIN = [0, 480, 480, 480, 480, 360, 0];
+// Jornada esperada en minutos: lunes-jueves 8:00-13:30 + 14:30-17:30 (8 h 30 min), viernes 8:00-14:00 (6 h).
+const JORNADA_MIN = [0, 510, 510, 510, 510, 360, 0];
 const hm = (d) => d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
 const fmtCorta = (ms) => { const m = Math.round(Math.abs(ms) / 60000); const h = Math.floor(m / 60); return h ? `${h} h ${String(m % 60).padStart(2, '0')} min` : `${m} min`; };
 

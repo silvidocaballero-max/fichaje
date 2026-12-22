@@ -1,6 +1,6 @@
 'use strict';
 // Fichaje personal: registro de solo-añadir con cadena de huellas SHA-256.
-const VERSION = '1.2.1';
+const VERSION = '1.3.0';
 const DB_NAME = 'fichaje';
 const GENESIS = '0'.repeat(64);
 const FIELDS = ['seq', 'type', 'ts', 'tz', 'lat', 'lon', 'acc', 'gpsTs', 'gpsError',
@@ -9,7 +9,7 @@ const NOMBRES = {
   entrada: 'Entrada', salida: 'Salida', pausa_inicio: 'Inicio pausa', pausa_fin: 'Fin pausa',
   anotacion: 'Anotación', olvido_entrada: 'Entrada (anotada más tarde)',
   olvido_salida: 'Salida (anotada más tarde)', olvido_pausa_inicio: 'Inicio pausa (anotado más tarde)',
-  olvido_pausa_fin: 'Fin pausa (anotado más tarde)'
+  olvido_pausa_fin: 'Fin pausa (anotado más tarde)', dia: 'Día marcado en el calendario'
 };
 
 const $ = (id) => document.getElementById(id);
@@ -181,7 +181,8 @@ async function render() {
   $('bFinPausa').disabled = st !== 'pausa';
 
   const porDia = new Map();
-  for (const e of events) {
+  marcas = leerMarcas(events);
+  for (const e of events.filter(esFichaje)) {
     const k = claveDia(horaEfectiva(e));
     if (!porDia.has(k)) porDia.set(k, []);
     porDia.get(k).push(e);
@@ -206,8 +207,151 @@ async function render() {
   }
   $('bMas').style.display = claves.length > diasMostrados ? 'block' : 'none';
   pintarMeses(porDia);
+  diasFichados = new Set([...porDia].filter(([, evs]) => evs.some((e) => baseTipo(e.type) === 'entrada')).map(([k]) => k));
+  pintarCalendario();
 }
 
+
+// ---------- Calendario: festivos, vacaciones y otros días ----------
+// Festivos oficiales de Cataluña (Generalitat) y locales de Palau-solità i Plegamans (Ajuntament).
+const FESTIVOS = {
+  '2026-01-01': 'Año Nuevo', '2026-01-06': 'Reyes', '2026-04-03': 'Viernes Santo', '2026-04-06': 'Lunes de Pascua',
+  '2026-05-01': 'Fiesta del Trabajo', '2026-05-25': 'Segunda Pascua (fiesta local)', '2026-06-24': 'San Juan',
+  '2026-08-15': 'La Asunción', '2026-08-31': 'Fiesta local de Palau-solità i Plegamans', '2026-09-11': 'Diada de Cataluña',
+  '2026-10-12': 'Fiesta Nacional', '2026-11-01': 'Todos los Santos', '2026-12-08': 'La Inmaculada',
+  '2026-12-25': 'Navidad', '2026-12-26': 'San Esteban',
+  '2027-01-01': 'Año Nuevo', '2027-01-06': 'Reyes', '2027-03-26': 'Viernes Santo', '2027-03-29': 'Lunes de Pascua',
+  '2027-05-01': 'Fiesta del Trabajo', '2027-05-17': 'Segunda Pascua (fiesta local)', '2027-06-24': 'San Juan',
+  '2027-08-30': 'Fiesta local de Palau-solità i Plegamans', '2027-09-11': 'Diada de Cataluña', '2027-10-12': 'Fiesta Nacional',
+  '2027-11-01': 'Todos los Santos', '2027-12-06': 'Día de la Constitución', '2027-12-08': 'La Inmaculada', '2027-12-25': 'Navidad',
+  // Navidad según el trabajador (24, 25, 26 y 27 de diciembre).
+  '2026-12-24': 'Vacaciones de Navidad', '2026-12-27': 'Vacaciones de Navidad',
+  '2027-12-24': 'Vacaciones de Navidad', '2027-12-26': 'Vacaciones de Navidad', '2027-12-27': 'Vacaciones de Navidad'
+};
+// Lo que añade el artículo 23 del convenio (texto 2023-2025) y aún no está confirmado: solo se avisa, no cambia ningún cálculo.
+const POR_CONFIRMAR = {
+  '2026-12-28': 'Navidad', '2026-12-29': 'Navidad', '2027-12-28': 'Navidad',
+  '2027-03-22': 'Semana Santa', '2027-03-23': 'Semana Santa', '2027-03-24': 'Semana Santa', '2027-03-25': 'Semana Santa', '2027-03-27': 'Semana Santa'
+};
+const ANIOS_CON_FESTIVOS = [2026, 2027];
+const DIAS_VERANO = 24, DIAS_LIBRES = 2;
+// jornada: 'libre' = ese día no se espera trabajo (todo lo trabajado es extra);
+// 'permiso' = jornada normal, pero lo que falte no cuenta como tiempo por debajo; 'normal' = jornada normal.
+const CLASES = {
+  vacaciones: { nombre: 'Vacaciones de verano', jornada: 'libre', cls: 'c-vac' },
+  vacaciones_otras: { nombre: 'Vacaciones de Navidad o Semana Santa', jornada: 'libre', cls: 'c-vac' },
+  libre: { nombre: 'Día de libre disposición', jornada: 'libre', cls: 'c-lib' },
+  puente: { nombre: 'Puente', jornada: 'libre', cls: 'c-fes' },
+  fiesta: { nombre: 'Fiesta dada por la empresa', jornada: 'libre', cls: 'c-fes' },
+  medico: { nombre: 'Médico con mis hijos', jornada: 'permiso', cls: 'c-per' },
+  permiso: { nombre: 'Otro permiso o médico propio', jornada: 'permiso', cls: 'c-per' },
+  baja: { nombre: 'Baja médica', jornada: 'libre', cls: 'c-per' },
+  falta: { nombre: 'Falta no justificada', jornada: 'normal', cls: 'c-fal' },
+  laborable: { nombre: 'Día laborable normal', jornada: 'normal', cls: '' }
+};
+let marcas = new Map(); // día -> { clase, nota }
+
+const esFichaje = (e) => e.type !== 'dia';
+const fechaDe = (k) => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
+function diasEntre(desde, hasta) {
+  const out = [], f = fechaDe(desde);
+  while (claveDia(f) <= hasta) { out.push(claveDia(f)); f.setDate(f.getDate() + 1); }
+  return out;
+}
+
+// Los días se marcan con registros nuevos de la misma cadena; si un día se marca dos veces, vale el último.
+function leerMarcas(events) {
+  const m = new Map();
+  for (const e of [...events].sort((a, b) => a.seq - b.seq)) {
+    if (e.type !== 'dia') continue;
+    for (const k of diasEntre(e.tags.desde, e.tags.hasta)) {
+      if (e.tags.clase === 'quitar') m.delete(k); else m.set(k, { clase: e.tags.clase, nota: e.note });
+    }
+  }
+  return m;
+}
+
+// Qué es cada día y cuántos minutos de trabajo se esperan.
+function infoDia(k) {
+  const normal = JORNADA_MIN[fechaDe(k).getDay()];
+  const marca = marcas.get(k);
+  const c = marca && CLASES[marca.clase];
+  if (c && c.jornada === 'libre') return { nombre: c.nombre, cls: c.cls, min: 0 };
+  if (FESTIVOS[k] && !(marca && marca.clase === 'laborable')) return { nombre: FESTIVOS[k], cls: 'c-fes', min: 0 };
+  if (c) return { nombre: c.nombre, cls: c.cls, min: normal, permiso: c.jornada === 'permiso' };
+  return { nombre: null, cls: '', min: normal };
+}
+// Diferencia con la jornada de ese día; en un permiso lo que falta no cuenta.
+function difDia(k, trabajado) {
+  const i = infoDia(k), dif = trabajado - i.min * 60000;
+  return i.permiso ? Math.max(0, dif) : dif;
+}
+
+let mesVisto = null; // primer día del mes que se enseña
+let diasFichados = new Set();
+
+function pintarCalendario() {
+  if (!mesVisto) { const h = new Date(); mesVisto = new Date(h.getFullYear(), h.getMonth(), 1); }
+  const y = mesVisto.getFullYear(), m = mesVisto.getMonth(), hoy = claveDia(new Date());
+  const nom = mesVisto.toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
+  $('calMes').textContent = nom[0].toUpperCase() + nom.slice(1);
+  const primero = [...diasFichados].sort()[0];
+  let html = ['L', 'M', 'X', 'J', 'V', 'S', 'D'].map((d) => `<div class="calCab">${d}</div>`).join('');
+  html += '<div></div>'.repeat((mesVisto.getDay() + 6) % 7);
+  const lista = [];
+  let sinFichar = 0;
+  for (const k of diasEntre(claveDia(mesVisto), claveDia(new Date(y, m + 1, 0)))) {
+    const d = fechaDe(k), i = infoDia(k);
+    const duda = !marcas.has(k) && POR_CONFIRMAR[k];
+    const falta = !i.nombre && i.min > 0 && primero && k > primero && k < hoy && !diasFichados.has(k);
+    if (falta) sinFichar++;
+    const cls = [i.cls || (d.getDay() % 6 === 0 ? 'c-fin' : ''), duda ? 'c-duda' : '', falta ? 'c-sin' : '', k === hoy ? 'c-hoy' : ''].join(' ');
+    html += `<button class="calDia ${cls}" data-dia="${k}" aria-label="${d.getDate()}${i.nombre ? ', ' + esc(i.nombre) : ''}">${d.getDate()}${diasFichados.has(k) ? '<i></i>' : ''}</button>`;
+    const nombre = i.nombre || (duda ? `${duda}: vacaciones según el convenio, por confirmar` : null);
+    if (!nombre) continue;
+    const nota = marcas.get(k) && marcas.get(k).nota;
+    const ult = lista[lista.length - 1];
+    if (ult && ult.nombre === nombre && ult.nota === nota && ult.b === d.getDate() - 1) ult.b++;
+    else lista.push({ a: d.getDate(), b: d.getDate(), nombre, nota, cls: i.cls || 'c-duda' });
+  }
+  $('calRejilla').innerHTML = html;
+  $('calLista').innerHTML = lista.map((l) => `<div class="calLin"><span class="calPunto ${l.cls}"></span><b>${l.a === l.b ? l.a : `${l.a} al ${l.b}`}</b> ${esc(l.nombre)}${l.nota ? ` <span class="gris">· ${esc(l.nota)}</span>` : ''}</div>`).join('')
+    + (sinFichar ? `<div class="calLin"><span class="calPunto c-sin"></span>${sinFichar} día(s) laborable(s) sin fichar ni marcar</div>` : '')
+    + (ANIOS_CON_FESTIVOS.includes(y) ? '' : `<p class="peq">Los festivos de ${y} todavía no están en la app.</p>`);
+  const cuenta = (clase) => [...marcas].filter(([k, v]) => v.clase === clase && k.startsWith(`${y}-`)).length;
+  $('calCuentas').innerHTML = [
+    ['Vacaciones de verano', `${cuenta('vacaciones')} de ${DIAS_VERANO} días`],
+    ['Libre disposición', `${cuenta('libre')} de ${DIAS_LIBRES} días`],
+    ['Médico con mis hijos', `${cuenta('medico')} día(s)`],
+    ['Faltas no justificadas', `${cuenta('falta')} día(s)`]
+  ].map(([a, b]) => `<div class="bx"><div class="lb">${a} ${y}</div><b>${b}</b></div>`).join('');
+}
+
+function abrirDia(k) {
+  const i = infoDia(k);
+  $('diaInfo').textContent = i.nombre ? `Ahora: ${i.nombre}` : POR_CONFIRMAR[k] && !marcas.has(k)
+    ? 'Según el convenio serían vacaciones. Márcalo si tu empresa os lo da.' : i.min ? 'Ahora: día laborable normal' : 'Ahora: fin de semana';
+  $('diaDesde').value = k; $('diaHasta').value = k;
+  $('sClase').value = marcas.has(k) ? marcas.get(k).clase : '';
+  $('oQuitar').hidden = !marcas.has(k);
+  $('tDiaNota').value = (marcas.get(k) && marcas.get(k).nota) || '';
+  $('dDia').showModal();
+}
+
+async function guardarDia() {
+  if (ocupado) return;
+  const desde = $('diaDesde').value, hasta = $('diaHasta').value, clase = $('sClase').value;
+  if (!clase) { aviso('Elige qué tipo de día es.'); return; }
+  if (!desde || !hasta || hasta < desde) { aviso('Revisa las fechas: «hasta» no puede ser antes que «desde».'); return; }
+  if (diasEntre(desde, hasta).length > 366) { aviso('Son demasiados días. Revisa las fechas.'); return; }
+  ocupado = true;
+  try {
+    await appendEvent({ type: 'dia', tags: { desde, hasta, clase }, note: $('tDiaNota').value.trim() || null });
+    $('dDia').close();
+    aviso('Guardado en el calendario');
+    await render();
+  } catch (err) { aviso('Error al guardar: ' + err.message, 6000); } finally { ocupado = false; }
+}
 
 // ---------- Horas extra por mes ----------
 // Para cada día cerrado (con entrada y salida): extra = lo trabajado por encima de la jornada;
@@ -216,7 +360,7 @@ function balanceDia(evs, fecha) {
   const ord = [...evs].sort((a, b) => horaEfectiva(a) - horaEfectiva(b));
   const r = resumenDia(evs);
   if (!r.entrada || estadoDe(ord) !== 'fuera') return null;
-  const dif = trabajadoDia(evs, false) - JORNADA_MIN[fecha.getDay()] * 60000;
+  const dif = difDia(claveDia(fecha), trabajadoDia(evs, false));
   const redondeo = Math.round(dif / 60000) * 60000;
   return { extra: Math.max(0, redondeo), falta: Math.max(0, -redondeo) };
 }
@@ -308,8 +452,8 @@ async function tarjetaDia(k, evs, estadoHoy) {
   const enCurso = estadoHoy === 'trabajando' || estadoHoy === 'pausa';
   const r = resumenDia(evs);
   const trabajado = trabajadoDia(evs, estadoHoy === 'trabajando');
-  const esperado = JORNADA_MIN[fecha.getDay()] * 60000;
-  const dif = trabajado - esperado;
+  const dif = difDia(k, trabajado);
+  const info = infoDia(k);
   let extra;
   if (!r.entrada) extra = '<b class="gris">—</b>';
   else if (enCurso) extra = '<b class="gris">Jornada en curso</b>';
@@ -325,6 +469,7 @@ async function tarjetaDia(k, evs, estadoHoy) {
   let html = `<div class="cab"><div><div class="lb">${dia[0].toUpperCase() + dia.slice(1)}</div>
       <div class="fechaG">${fecha.toLocaleDateString('es-ES', { day: 'numeric', month: 'long' })}</div></div>
       <div style="text-align:right"><div class="lb">Trabajado</div><div class="fechaG">${fmtCorta(trabajado)}</div></div></div>
+    ${info.nombre ? `<div class="etiqueta ${info.cls}">📅 ${esc(info.nombre)}</div>` : ''}
     <div class="fila2">${cajaHora('Hora de entrada', r.entrada, 'ok', 'Sin fichar')}
       ${cajaHora('Hora de salida', r.salida, 'mal', enCurso ? 'Aún trabajando' : 'Sin fichar')}</div>
     <div class="fila2"><div class="bx"><div class="lb">Pausa</div>${pausasTxt}</div>
@@ -423,7 +568,8 @@ async function dibujarFicha(k, evs) {
   const r = resumenDia(evs);
   const enCurso = estadoDe([...evs].sort((a, b) => horaEfectiva(a) - horaEfectiva(b))) !== 'fuera';
   const trabajado = trabajadoDia(evs, false);
-  const dif = trabajado - JORNADA_MIN[fecha.getDay()] * 60000;
+  const dif = difDia(k, trabajado);
+  const info = infoDia(k);
 
   // Cabecera
   ctx.fillStyle = COL.azul; ctx.fillRect(0, 0, W, 34);
@@ -435,6 +581,7 @@ async function dibujarFicha(k, evs) {
   txt(fecha.toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric' }), P, y + 16, COL.tinta, 700, 20);
   txt(fmtCorta(trabajado), W - P, y + 16, COL.tinta, 700, 20, 'right');
   y += 50;
+  if (info.nombre) { txt(`Calendario: ${info.nombre}`, P, y, COL.azul, 600, 13); y += 24; }
 
   const bw = (W - P * 2 - 8) / 2;
   const cajaHoraC = (x, titulo, e, color, vacio) => {
@@ -561,7 +708,9 @@ async function permisoCarpeta(h, pedir) {
 }
 
 async function escribirFichas(dias, h) {
-  const events = await allEvents();
+  const todos = await allEvents();
+  marcas = leerMarcas(todos);
+  const events = todos.filter(esFichaje);
   let n = 0;
   for (const k of dias) {
     const evs = events.filter((e) => claveDia(horaEfectiva(e)) === k);
@@ -609,7 +758,7 @@ async function guardarFichaAuto(k) {
 }
 
 async function guardarTodas() {
-  const dias = [...new Set((await allEvents()).map((e) => claveDia(horaEfectiva(e))))].sort();
+  const dias = [...new Set((await allEvents()).filter(esFichaje).map((e) => claveDia(horaEfectiva(e))))].sort();
   if (!dias.length) { aviso('Todavía no hay fichas.'); return; }
   guardarFichas(dias);
 }
@@ -627,7 +776,7 @@ async function fichar(tipo) {
     let extraTxt = '';
     if (tipo === 'salida') {
       const hoyK = claveDia(new Date(e.ts));
-      const evsHoy = (await allEvents()).filter((x) => claveDia(horaEfectiva(x)) === hoyK);
+      const evsHoy = (await allEvents()).filter((x) => esFichaje(x) && claveDia(horaEfectiva(x)) === hoyK);
       const b = balanceDia(evsHoy, new Date(e.ts));
       if (b) extraTxt = b.extra ? ` · Hoy: +${fmtCorta(b.extra)} de horas extra` : b.falta ? ` · Hoy: ${fmtCorta(b.falta)} por debajo del horario` : ' · Jornada exacta';
     }
@@ -785,11 +934,12 @@ function leerZip(buf) {
 // ---------- Exportar / restaurar ----------
 function csvDe(events) {
   const cols = ['seq', 'fecha_hora_registro', 'fecha_hora_efectiva', 'tipo', 'latitud', 'longitud', 'precision_m',
-    'lugar', 'descanso', 'comida_empresa', 'nota', 'foto', 'huella'];
+    'lugar', 'descanso', 'comida_empresa', 'nota', 'foto', 'huella', 'dia_desde', 'dia_hasta', 'tipo_de_dia'];
   const q = (v) => v == null ? '' : `"${String(v).replace(/"/g, '""')}"`;
   const filas = events.map((e) => [e.seq, new Date(e.ts).toLocaleString('es-ES'), horaEfectiva(e).toLocaleString('es-ES'),
     NOMBRES[e.type] || e.type, e.lat, e.lon, e.acc, e.tags?.lugar, e.tags?.descanso, e.tags?.comidaEmpresa,
-    e.note, e.photoHash ? `fotos/${e.photoHash}.jpg` : '', e.hash].map(q).join(';'));
+    e.note, e.photoHash ? `fotos/${e.photoHash}.jpg` : '', e.hash,
+    e.tags?.desde, e.tags?.hasta, e.tags?.clase && (CLASES[e.tags.clase]?.nombre || 'Quitar la marca')].map(q).join(';'));
   return '\uFEFF' + cols.join(';') + '\r\n' + filas.join('\r\n');
 }
 
@@ -890,6 +1040,14 @@ async function init() {
   $('bOlvido').onclick = abrirOlvido;
   $('bCancelarOlv').onclick = () => $('dOlvido').close();
   $('bGuardarOlv').onclick = guardarOlvido;
+  $('sClase').innerHTML = '<option value="">Elige…</option>' + Object.entries(CLASES).map(([v, c]) => `<option value="${v}">${c.nombre}</option>`).join('')
+    + '<option value="quitar" id="oQuitar">Quitar lo que marqué</option>';
+  $('calRejilla').onclick = (ev) => { const b = ev.target.closest('[data-dia]'); if (b) abrirDia(b.dataset.dia); };
+  $('calAntes').onclick = () => { mesVisto.setMonth(mesVisto.getMonth() - 1); pintarCalendario(); };
+  $('calDespues').onclick = () => { mesVisto.setMonth(mesVisto.getMonth() + 1); pintarCalendario(); };
+  $('diaDesde').onchange = () => { if ($('diaHasta').value < $('diaDesde').value) $('diaHasta').value = $('diaDesde').value; };
+  $('bCancelarDia').onclick = () => $('dDia').close();
+  $('bGuardarDia').onclick = guardarDia;
   $('bMas').onclick = () => { diasMostrados += 7; render(); };
   $('bVerificar').onclick = async () => {
     const v = await verifyChain();

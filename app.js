@@ -1,6 +1,6 @@
 'use strict';
 // Fichaje personal: registro de solo-añadir con cadena de huellas SHA-256.
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const DB_NAME = 'fichaje';
 const GENESIS = '0'.repeat(64);
 const FIELDS = ['seq', 'type', 'ts', 'tz', 'lat', 'lon', 'acc', 'gpsTs', 'gpsError',
@@ -205,6 +205,56 @@ async function render() {
     h.appendChild(await tarjetaDia(k, evs, k === hoy ? st : null));
   }
   $('bMas').style.display = claves.length > diasMostrados ? 'block' : 'none';
+  pintarMeses(porDia);
+}
+
+
+// ---------- Horas extra por mes ----------
+// Para cada día cerrado (con entrada y salida): extra = lo trabajado por encima de la jornada;
+// "faltó" = lo que quedó por debajo. Se muestran por separado, sin restar uno del otro.
+function balanceDia(evs, fecha) {
+  const ord = [...evs].sort((a, b) => horaEfectiva(a) - horaEfectiva(b));
+  const r = resumenDia(evs);
+  if (!r.entrada || estadoDe(ord) !== 'fuera') return null;
+  const dif = trabajadoDia(evs, false) - JORNADA_MIN[fecha.getDay()] * 60000;
+  const redondeo = Math.round(dif / 60000) * 60000;
+  return { extra: Math.max(0, redondeo), falta: Math.max(0, -redondeo) };
+}
+
+function pintarMeses(porDia) {
+  const meses = new Map();
+  for (const [k, evs] of porDia) {
+    const [y, m, d] = k.split('-').map(Number);
+    const b = balanceDia(evs, new Date(y, m - 1, d));
+    if (!b) continue;
+    const km = k.slice(0, 7);
+    if (!meses.has(km)) meses.set(km, { extra: 0, falta: 0, dias: 0, diasExtra: [], diasFalta: 0 });
+    const M = meses.get(km);
+    M.dias++; M.extra += b.extra; M.falta += b.falta;
+    if (b.extra) M.diasExtra.push([k, b.extra]);
+    if (b.falta) M.diasFalta++;
+  }
+  const el = $('meses');
+  const claves = [...meses.keys()].sort().reverse();
+  if (!claves.length) { el.innerHTML = '<p class="peq">Aparecerán aquí cuando cierres tu primera jornada (entrada y salida).</p>'; return; }
+  const total = claves.reduce((s, k) => s + meses.get(k).extra, 0);
+  let html = `<div class="totalExtra"><div class="lb">Total acumulado</div><div class="big ambar">${total ? '+' + fmtCorta(total) : '0 min'}</div></div>`;
+  claves.forEach((km, i) => {
+    const M = meses.get(km);
+    const [y, m] = km.split('-').map(Number);
+    const nom = new Date(y, m - 1, 1).toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
+    const lista = M.diasExtra.sort().map(([k, ms]) => {
+      const [yy, mm, dd] = k.split('-').map(Number);
+      const f = new Date(yy, mm - 1, dd).toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric' });
+      return `<div class="filaMes"><span>${f}</span><b class="ambar">+${fmtCorta(ms)}</b></div>`;
+    }).join('');
+    html += `<details class="mes"${i === 0 ? ' open' : ''}><summary><span>${nom[0].toUpperCase() + nom.slice(1)}</span><b class="ambar">${M.extra ? '+' + fmtCorta(M.extra) : '0 min'}</b></summary>
+      <div class="peq">${M.dias} día(s) con jornada cerrada · ${M.diasExtra.length} con horas extra</div>
+      ${lista}
+      ${M.falta ? `<div class="peq" style="margin-top:6px">Tiempo por debajo del horario: ${fmtCorta(M.falta)} en ${M.diasFalta} día(s). No se resta de las horas extra.</div>` : ''}
+    </details>`;
+  });
+  el.innerHTML = html;
 }
 
 // ---------- Tarjeta visual de cada día ----------
@@ -274,7 +324,7 @@ async function tarjetaDia(k, evs, estadoHoy) {
   div.className = 'diaCard';
   let html = `<div class="cab"><div><div class="lb">${dia[0].toUpperCase() + dia.slice(1)}</div>
       <div class="fechaG">${fecha.toLocaleDateString('es-ES', { day: 'numeric', month: 'long' })}</div></div>
-      <div style="text-align:right"><div class="lb">Trabajado</div><div class="fechaG">${fmtDur(trabajado).replace(/^0 h /, '')}</div></div></div>
+      <div style="text-align:right"><div class="lb">Trabajado</div><div class="fechaG">${fmtCorta(trabajado)}</div></div></div>
     <div class="fila2">${cajaHora('Hora de entrada', r.entrada, 'ok', 'Sin fichar')}
       ${cajaHora('Hora de salida', r.salida, 'mal', enCurso ? 'Aún trabajando' : 'Sin fichar')}</div>
     <div class="fila2"><div class="bx"><div class="lb">Pausa</div>${pausasTxt}</div>
@@ -383,7 +433,7 @@ async function dibujarFicha(k, evs) {
   txt(dia[0].toUpperCase() + dia.slice(1), P, y, COL.gris, 400, 12);
   txt('Trabajado', W - P, y, COL.gris, 400, 12, 'right');
   txt(fecha.toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric' }), P, y + 16, COL.tinta, 700, 20);
-  txt(fmtDur(trabajado).replace(/^0 h /, ''), W - P, y + 16, COL.tinta, 700, 20, 'right');
+  txt(fmtCorta(trabajado), W - P, y + 16, COL.tinta, 700, 20, 'right');
   y += 50;
 
   const bw = (W - P * 2 - 8) / 2;
@@ -574,7 +624,14 @@ async function fichar(tipo) {
     const pos = await getPos();
     const e = await appendEvent({ type: tipo, ...pos });
     if (tipo === 'salida') guardarFichaAuto(claveDia(new Date(e.ts)));
-    aviso(`${NOMBRES[tipo]} guardada a las ${fmtHora(new Date(e.ts))}` + (pos.gpsError ? ` (sin GPS: ${pos.gpsError})` : ''));
+    let extraTxt = '';
+    if (tipo === 'salida') {
+      const hoyK = claveDia(new Date(e.ts));
+      const evsHoy = (await allEvents()).filter((x) => claveDia(horaEfectiva(x)) === hoyK);
+      const b = balanceDia(evsHoy, new Date(e.ts));
+      if (b) extraTxt = b.extra ? ` · Hoy: +${fmtCorta(b.extra)} de horas extra` : b.falta ? ` · Hoy: ${fmtCorta(b.falta)} por debajo del horario` : ' · Jornada exacta';
+    }
+    aviso(`${NOMBRES[tipo]} guardada a las ${fmtHora(new Date(e.ts))}` + extraTxt + (pos.gpsError ? ` (sin GPS: ${pos.gpsError})` : ''), extraTxt ? 6000 : 3500);
     await render();
   } catch (err) {
     aviso('Error al guardar: ' + err.message, 6000);

@@ -228,10 +228,14 @@ const FESTIVOS = {
   '2026-12-24': 'Vacaciones de Navidad', '2026-12-27': 'Vacaciones de Navidad',
   '2027-12-24': 'Vacaciones de Navidad', '2027-12-26': 'Vacaciones de Navidad', '2027-12-27': 'Vacaciones de Navidad'
 };
-// Lo que añade el artículo 23 del convenio (texto 2023-2025) y aún no está confirmado: solo se avisa, no cambia ningún cálculo.
+// Calendario orientativo de la industria de la madera de Barcelona, firmado por la comisión paritaria del convenio.
+// Falta confirmar si la empresa lo aplica: solo se avisa, no cambia ningún cálculo.
+const VAC = 'vacaciones según el convenio', EXC = 'fiesta propuesta en el calendario del convenio';
 const POR_CONFIRMAR = {
-  '2026-12-28': 'Navidad', '2026-12-29': 'Navidad', '2027-12-28': 'Navidad',
-  '2027-03-22': 'Semana Santa', '2027-03-23': 'Semana Santa', '2027-03-24': 'Semana Santa', '2027-03-25': 'Semana Santa', '2027-03-27': 'Semana Santa'
+  '2026-12-28': VAC, '2026-12-29': VAC, '2026-12-30': EXC, '2026-12-31': EXC,
+  '2027-01-04': EXC, '2027-01-05': EXC,
+  '2027-03-22': VAC, '2027-03-23': VAC, '2027-03-24': VAC, '2027-03-25': VAC,
+  '2027-06-25': EXC, '2027-10-11': EXC, '2027-12-07': EXC, '2027-12-28': VAC, '2027-12-31': EXC
 };
 const ANIOS_CON_FESTIVOS = [2026, 2027];
 const DIAS_VERANO = 24, DIAS_LIBRES = 2;
@@ -307,7 +311,7 @@ function pintarCalendario() {
     if (falta) sinFichar++;
     const cls = [i.cls || (d.getDay() % 6 === 0 ? 'c-fin' : ''), duda ? 'c-duda' : '', falta ? 'c-sin' : '', k === hoy ? 'c-hoy' : ''].join(' ');
     html += `<button class="calDia ${cls}" data-dia="${k}" aria-label="${d.getDate()}${i.nombre ? ', ' + esc(i.nombre) : ''}">${d.getDate()}${diasFichados.has(k) ? '<i></i>' : ''}</button>`;
-    const nombre = i.nombre || (duda ? `${duda}: vacaciones según el convenio, por confirmar` : null);
+    const nombre = i.nombre || (duda ? `Por confirmar: ${duda}` : null);
     if (!nombre) continue;
     const nota = marcas.get(k) && marcas.get(k).nota;
     const ult = lista[lista.length - 1];
@@ -330,7 +334,7 @@ function pintarCalendario() {
 function abrirDia(k) {
   const i = infoDia(k);
   $('diaInfo').textContent = i.nombre ? `Ahora: ${i.nombre}` : POR_CONFIRMAR[k] && !marcas.has(k)
-    ? 'Según el convenio serían vacaciones. Márcalo si tu empresa os lo da.' : i.min ? 'Ahora: día laborable normal' : 'Ahora: fin de semana';
+    ? `Por confirmar: ${POR_CONFIRMAR[k]}. Márcalo si tu empresa os lo da.` : i.min ? 'Ahora: día laborable normal' : 'Ahora: fin de semana';
   $('diaDesde').value = k; $('diaHasta').value = k;
   $('sClase').value = marcas.has(k) ? marcas.get(k).clase : '';
   $('oQuitar').hidden = !marcas.has(k);

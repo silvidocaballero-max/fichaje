@@ -39,6 +39,18 @@
   .ev .t { font-weight:700; } .ev .m { color:var(--gris); font-size:12px; word-break:break-all; }
   .ev img { max-width:100%; border-radius:6px; margin-top:6px; display:block; }
   .ev a { color:var(--azul); }
+  .diaCard { border:1px solid #dadce0; border-radius:16px; padding:14px 12px; margin:12px 0; background:#fff; }
+  .diaCard .cab { display:flex; justify-content:space-between; align-items:flex-end; gap:8px; }
+  .diaCard .fechaG { font-size:20px; font-weight:700; }
+  .fila2 { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:8px; margin-top:8px; }
+  .bx { background:#f8f9fa; border:1px solid #e3e5e8; border-radius:14px; padding:10px 12px; min-width:0; }
+  .lb { font-size:12px; color:var(--gris); }
+  .big { font-size:28px; font-weight:700; line-height:1.2; }
+  .gris { color:var(--gris); } .ambar { color:var(--ambar); }
+  .fotoG { display:block; width:100%; border-radius:14px; margin-top:10px; }
+  .nota { margin-top:4px; line-height:1.4; font-size:15px; }
+  .det { margin-top:10px; }
+  .det summary { text-align:center; color:var(--azul); font-size:14px; padding:8px; cursor:pointer; }
   dialog { border:0; border-radius:14px; width:min(94vw,520px); padding:16px; }
   dialog::backdrop { background:rgba(0,0,0,.5); }
   label { display:block; margin:10px 0 4px; font-weight:600; font-size:15px; }
@@ -78,6 +90,16 @@
     <h2>Historial</h2>
     <div id="historial"></div>
     <button class="b-sec" id="bMas" style="width:100%;display:none">Ver días anteriores</button>
+  </div>
+
+  <div class="card">
+    <h2>Fichas en el móvil</h2>
+    <p class="peq" id="infoCarpeta"></p>
+    <div class="fila">
+      <button class="b-sec" id="bCarpeta">Elegir carpeta</button>
+      <button class="b-sec" id="bTodas">Guardar todas las fichas</button>
+    </div>
+    <p class="peq">Cada día se guarda como una imagen (fichaje-año-mes-día.jpg) que puedes ver en la galería o en «Archivos». Al fichar la salida, la ficha del día se guarda sola si la carpeta ya tiene permiso.</p>
   </div>
 
   <div class="card">

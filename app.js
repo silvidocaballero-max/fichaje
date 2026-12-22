@@ -1,6 +1,6 @@
 'use strict';
 // Fichaje personal: registro de solo-añadir con cadena de huellas SHA-256.
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const DB_NAME = 'fichaje';
 const GENESIS = '0'.repeat(64);
 const FIELDS = ['seq', 'type', 'ts', 'tz', 'lat', 'lon', 'acc', 'gpsTs', 'gpsError',
@@ -19,11 +19,15 @@ let diasMostrados = 3;
 // ---------- Base de datos (IndexedDB) ----------
 function openDB() {
   return new Promise((res, rej) => {
-    const r = indexedDB.open(DB_NAME, 1);
-    r.onupgradeneeded = () => {
+    const r = indexedDB.open(DB_NAME, 2);
+    r.onupgradeneeded = (ev) => {
+      // Solo se crean almacenes nuevos: los registros existentes no se tocan.
       const d = r.result;
-      d.createObjectStore('events', { keyPath: 'seq' });
-      d.createObjectStore('photos', { keyPath: 'hash' });
+      if (ev.oldVersion < 1) {
+        d.createObjectStore('events', { keyPath: 'seq' });
+        d.createObjectStore('photos', { keyPath: 'hash' });
+      }
+      if (ev.oldVersion < 2) d.createObjectStore('ajustes', { keyPath: 'id' });
     };
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);
@@ -198,13 +202,110 @@ async function render() {
   if (!claves.length) h.innerHTML = '<p class="peq">Todavía no hay registros. Pulsa ENTRADA al llegar al trabajo.</p>';
   for (const k of claves.slice(0, diasMostrados)) {
     const evs = porDia.get(k).sort((a, b) => horaEfectiva(b) - horaEfectiva(a));
-    const d = document.createElement('div');
-    const [y, m, dd] = k.split('-').map(Number);
-    d.innerHTML = `<div class="dia">${fmtFecha(new Date(y, m - 1, dd))} · ${fmtDur(trabajadoDia(evs, k === hoy && st === 'trabajando'))}</div>`;
-    for (const e of evs) d.appendChild(await tarjeta(e));
-    h.appendChild(d);
+    h.appendChild(await tarjetaDia(k, evs, k === hoy ? st : null));
   }
   $('bMas').style.display = claves.length > diasMostrados ? 'block' : 'none';
+}
+
+// ---------- Tarjeta visual de cada día ----------
+// Jornada esperada en minutos: lunes-jueves 8:00-13:00 + 14:30-17:30 (8 h), viernes 8:00-14:00 (6 h).
+const JORNADA_MIN = [0, 480, 480, 480, 480, 360, 0];
+const hm = (d) => d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+const fmtCorta = (ms) => { const m = Math.round(Math.abs(ms) / 60000); const h = Math.floor(m / 60); return h ? `${h} h ${String(m % 60).padStart(2, '0')} min` : `${m} min`; };
+
+function resumenDia(evs) {
+  const fich = evs.filter((e) => e.type !== 'anotacion').sort((a, b) => horaEfectiva(a) - horaEfectiva(b));
+  const entradas = fich.filter((e) => baseTipo(e.type) === 'entrada');
+  const salidas = fich.filter((e) => baseTipo(e.type) === 'salida');
+  // Pausas: inicio-fin de pausa, y también los huecos entre una salida y la siguiente entrada.
+  const pausas = [];
+  let ini = null;
+  for (const e of fich) {
+    const t = baseTipo(e.type);
+    if (t === 'pausa_inicio' || (t === 'salida' && e !== salidas[salidas.length - 1])) ini = e;
+    else if ((t === 'pausa_fin' || t === 'entrada') && ini) { pausas.push([ini, e]); ini = null; }
+  }
+  if (ini && baseTipo(ini.type) === 'pausa_inicio') pausas.push([ini, null]);
+  const anot = evs.filter((e) => e.type === 'anotacion').sort((a, b) => horaEfectiva(a) - horaEfectiva(b));
+  const ultimoValor = (campo) => { let v = null; for (const e of anot) if (e.tags && e.tags[campo]) v = e.tags[campo]; return v; };
+  return {
+    entrada: entradas[0] || null,
+    salida: salidas.length ? salidas[salidas.length - 1] : null,
+    pausas,
+    fotos: anot.filter((e) => e.photoHash),
+    comida: ultimoValor('comidaEmpresa'),
+    descanso: ultimoValor('descanso'),
+    notas: evs.filter((e) => e.note).sort((a, b) => horaEfectiva(a) - horaEfectiva(b))
+  };
+}
+
+function siNo(v, buenoEs) {
+  if (!v) return '<b class="gris">Sin indicar</b>';
+  const cls = v === 'Sí' ? (buenoEs === 'Sí' ? 'ok' : 'mal') : v === 'No' ? (buenoEs === 'No' ? 'ok' : 'mal') : 'ambar';
+  return `<b class="${cls}">${v === 'Sí' ? '✓ ' : v === 'No' ? '✗ ' : ''}${esc(v)}</b>`;
+}
+
+function cajaHora(titulo, e, cls, vacio) {
+  if (!e) return `<div class="bx"><div class="lb">${titulo}</div><div class="big gris">--:--</div><div class="lb">${vacio}</div></div>`;
+  const ubic = e.lat != null ? '📍 Ubicación guardada' : '⚠️ Sin ubicación';
+  const tarde = e.declaredTime ? '<div class="lb ambar">Anotada más tarde</div>' : '';
+  return `<div class="bx"><div class="lb">${titulo}</div><div class="big ${cls}">${hm(horaEfectiva(e))}</div><div class="lb">${ubic}</div>${tarde}</div>`;
+}
+
+async function tarjetaDia(k, evs, estadoHoy) {
+  const [y, m, dd] = k.split('-').map(Number);
+  const fecha = new Date(y, m - 1, dd);
+  const enCurso = estadoHoy === 'trabajando' || estadoHoy === 'pausa';
+  const r = resumenDia(evs);
+  const trabajado = trabajadoDia(evs, estadoHoy === 'trabajando');
+  const esperado = JORNADA_MIN[fecha.getDay()] * 60000;
+  const dif = trabajado - esperado;
+  let extra;
+  if (!r.entrada) extra = '<b class="gris">—</b>';
+  else if (enCurso) extra = '<b class="gris">Jornada en curso</b>';
+  else if (Math.abs(dif) < 60000) extra = '<b class="ok">0 min</b>';
+  else if (dif > 0) extra = `<b class="ambar">+${fmtCorta(dif)}</b>`;
+  else extra = `<b class="gris">Faltan ${fmtCorta(dif)}</b>`;
+  const pausasTxt = r.pausas.length
+    ? r.pausas.map(([a, b]) => `<b>${hm(horaEfectiva(a))} a ${b ? hm(horaEfectiva(b)) : '…'}</b>`).join('<br>')
+    : '<b class="gris">Sin pausa</b>';
+  const dia = fecha.toLocaleDateString('es-ES', { weekday: 'long' });
+  const div = document.createElement('div');
+  div.className = 'diaCard';
+  let html = `<div class="cab"><div><div class="lb">${dia[0].toUpperCase() + dia.slice(1)}</div>
+      <div class="fechaG">${fecha.toLocaleDateString('es-ES', { day: 'numeric', month: 'long' })}</div></div>
+      <div style="text-align:right"><div class="lb">Trabajado</div><div class="fechaG">${fmtDur(trabajado).replace(/^0 h /, '')}</div></div></div>
+    <div class="fila2">${cajaHora('Hora de entrada', r.entrada, 'ok', 'Sin fichar')}
+      ${cajaHora('Hora de salida', r.salida, 'mal', enCurso ? 'Aún trabajando' : 'Sin fichar')}</div>
+    <div class="fila2"><div class="bx"><div class="lb">Pausa</div>${pausasTxt}</div>
+      <div class="bx"><div class="lb">Horas extra</div>${extra}</div></div>`;
+  div.innerHTML = html;
+  for (const f of r.fotos) {
+    const img = document.createElement('img');
+    img.className = 'fotoG'; img.loading = 'lazy'; img.alt = 'Foto del trabajo';
+    img.src = await urlFoto(f.photoHash);
+    div.appendChild(img);
+    const pie = document.createElement('div');
+    pie.className = 'lb';
+    pie.textContent = `📷 Foto de las ${hm(horaEfectiva(f))}` + (f.tags && f.tags.lugar ? ` · ${f.tags.lugar}` : '');
+    div.appendChild(pie);
+  }
+  const resto = document.createElement('div');
+  let h2 = `<div class="fila2"><div class="bx"><div class="lb">🍽️ Comida pagada por la empresa</div>${siNo(r.comida, 'Sí')}</div>
+      <div class="bx"><div class="lb">☕ Descanso</div>${siNo(r.descanso, 'Sí')}</div></div>`;
+  if (r.notas.length) {
+    const varias = r.notas.length > 1;
+    h2 += `<div class="bx" style="margin-top:8px"><div class="lb">💬 Cómo ha ido el día</div>${r.notas.map((e) =>
+      `<div class="nota">${varias ? `<span class="lb">${hm(horaEfectiva(e))}</span> ` : ''}${esc(e.note)}</div>`).join('')}</div>`;
+  }
+  h2 += `<button class="b-sec bFicha" data-dia="${k}" style="width:100%;margin-top:10px">🖼️ Guardar ficha en el móvil</button>`;
+  h2 += '<details class="det"><summary>Ver detalles del registro</summary><div class="detLista"></div></details>';
+  resto.innerHTML = h2;
+  div.appendChild(resto);
+  const lista = resto.querySelector('.detLista');
+  for (const e of evs) lista.appendChild(await tarjeta(e));
+  resto.querySelector('.bFicha').onclick = () => guardarFichas([k]);
+  return div;
 }
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -239,6 +340,230 @@ async function tarjeta(e) {
   return div;
 }
 
+
+// ---------- Fichas como imagen (carpeta "Fichaje" en el móvil) ----------
+const COL = { verde: '#1e8e3e', rojo: '#c5221f', ambar: '#e37400', gris: '#5f6368', azul: '#1f3b57', tinta: '#202124', caja: '#f8f9fa', borde: '#e3e5e8' };
+
+function envolver(ctx, texto, ancho) {
+  const lineas = [];
+  for (const parrafo of String(texto).split('\n')) {
+    let l = '';
+    for (const p of parrafo.split(' ')) {
+      const prueba = l ? l + ' ' + p : p;
+      if (ctx.measureText(prueba).width > ancho && l) { lineas.push(l); l = p; } else l = prueba;
+    }
+    lineas.push(l);
+  }
+  return lineas;
+}
+
+async function dibujarFicha(k, evs) {
+  const W = 390, P = 14, ESC = 3, MAXH = 6000;
+  const c = document.createElement('canvas');
+  c.width = W * ESC; c.height = MAXH * ESC;
+  const ctx = c.getContext('2d');
+  ctx.scale(ESC, ESC);
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, MAXH);
+  const F = (peso, tam) => { ctx.font = `${peso} ${tam}px system-ui, -apple-system, Roboto, sans-serif`; };
+  const txt = (t, x, y, color = COL.tinta, peso = 400, tam = 14, alin = 'left', maxW = W - P * 2) => { F(peso, tam); ctx.fillStyle = color; ctx.textAlign = alin; ctx.textBaseline = 'top'; ctx.fillText(t, x, y, maxW); };
+  const caja = (x, y, w, h) => { ctx.fillStyle = COL.caja; ctx.strokeStyle = COL.borde; ctx.lineWidth = 1; ctx.beginPath(); ctx.roundRect(x, y, w, h, 12); ctx.fill(); ctx.stroke(); };
+
+  const [yy, mm, dd] = k.split('-').map(Number);
+  const fecha = new Date(yy, mm - 1, dd);
+  const r = resumenDia(evs);
+  const enCurso = estadoDe([...evs].sort((a, b) => horaEfectiva(a) - horaEfectiva(b))) !== 'fuera';
+  const trabajado = trabajadoDia(evs, false);
+  const dif = trabajado - JORNADA_MIN[fecha.getDay()] * 60000;
+
+  // Cabecera
+  ctx.fillStyle = COL.azul; ctx.fillRect(0, 0, W, 34);
+  txt('Fichaje personal · Ficha del día', P, 10, '#fff', 600, 13);
+  let y = 46;
+  const dia = fecha.toLocaleDateString('es-ES', { weekday: 'long' });
+  txt(dia[0].toUpperCase() + dia.slice(1), P, y, COL.gris, 400, 12);
+  txt('Trabajado', W - P, y, COL.gris, 400, 12, 'right');
+  txt(fecha.toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric' }), P, y + 16, COL.tinta, 700, 20);
+  txt(fmtDur(trabajado).replace(/^0 h /, ''), W - P, y + 16, COL.tinta, 700, 20, 'right');
+  y += 50;
+
+  const bw = (W - P * 2 - 8) / 2;
+  const cajaHoraC = (x, titulo, e, color, vacio) => {
+    caja(x, y, bw, 92);
+    txt(titulo, x + 10, y + 9, COL.gris, 400, 12);
+    txt(e ? hm(horaEfectiva(e)) : '--:--', x + 10, y + 26, e ? color : COL.gris, 700, 30);
+    txt(e ? (e.lat != null ? 'Ubicación guardada' : 'Sin ubicación') : vacio, x + 10, y + 62, COL.gris, 400, 12);
+    if (e && e.declaredTime) txt('Anotada más tarde', x + 10, y + 76, COL.ambar, 400, 11);
+  };
+  cajaHoraC(P, 'Hora de entrada', r.entrada, COL.verde, 'Sin fichar');
+  cajaHoraC(P + bw + 8, 'Hora de salida', enCurso ? null : r.salida, COL.rojo, enCurso ? 'Jornada sin cerrar' : 'Sin fichar');
+  y += 100;
+
+  const lPausa = r.pausas.length ? r.pausas.map(([a, b]) => `${hm(horaEfectiva(a))} a ${b ? hm(horaEfectiva(b)) : '…'}`) : ['Sin pausa'];
+  const hP = 36 + lPausa.length * 20;
+  caja(P, y, bw, hP); caja(P + bw + 8, y, bw, hP);
+  txt('Pausa', P + 10, y + 9, COL.gris, 400, 12);
+  lPausa.forEach((l, i) => txt(l, P + 10, y + 26 + i * 20, r.pausas.length ? COL.tinta : COL.gris, 700, 16));
+  txt('Horas extra', P + bw + 18, y + 9, COL.gris, 400, 12);
+  let ex = ['—', COL.gris];
+  if (r.entrada && !enCurso) ex = Math.abs(dif) < 60000 ? ['0 min', COL.verde] : dif > 0 ? [`+${fmtCorta(dif)}`, COL.ambar] : [`Faltan ${fmtCorta(dif)}`, COL.gris];
+  else if (enCurso) ex = ['Jornada sin cerrar', COL.gris];
+  txt(ex[0], P + bw + 18, y + 26, ex[1], 700, 16);
+  y += hP + 8;
+
+  for (const f of r.fotos) {
+    const p = await prom(store('photos').get(f.photoHash));
+    if (!p) continue;
+    let bmp;
+    try { bmp = await createImageBitmap(p.blob); } catch { continue; }
+    const w = W - P * 2, h = Math.min(520, w * bmp.height / bmp.width);
+    ctx.save(); ctx.beginPath(); ctx.roundRect(P, y + 2, w, h, 12); ctx.clip();
+    const k2 = Math.max(w / bmp.width, h / bmp.height);
+    ctx.drawImage(bmp, P + (w - bmp.width * k2) / 2, y + 2 + (h - bmp.height * k2) / 2, bmp.width * k2, bmp.height * k2);
+    ctx.restore();
+    y += h + 8;
+    txt(`Foto de las ${hm(horaEfectiva(f))}` + (f.tags && f.tags.lugar ? ` · ${f.tags.lugar}` : ''), P, y, COL.gris, 400, 12);
+    y += 22;
+  }
+
+  const sn = (v, x, titulo) => {
+    caja(x, y, bw, 60);
+    txt(titulo, x + 10, y + 9, COL.gris, 400, 12, 'left', bw - 20);
+    const color = !v ? COL.gris : v === 'Sí' ? COL.verde : v === 'No' ? COL.rojo : COL.ambar;
+    txt(!v ? 'Sin indicar' : (v === 'Sí' ? '✓ ' : v === 'No' ? '✗ ' : '') + v, x + 10, y + 28, color, 700, 17);
+  };
+  sn(r.comida, P, 'Comida pagada por la empresa');
+  sn(r.descanso, P + bw + 8, 'Descanso');
+  y += 68;
+
+  if (r.notas.length) {
+    F(400, 15);
+    const lineas = [];
+    for (const e of r.notas) {
+      const pre = r.notas.length > 1 ? hm(horaEfectiva(e)) + '  ' : '';
+      lineas.push(...envolver(ctx, pre + e.note, W - P * 2 - 20));
+    }
+    const hN = 34 + lineas.length * 20;
+    caja(P, y, W - P * 2, hN);
+    txt('Cómo ha ido el día', P + 10, y + 9, COL.gris, 400, 12);
+    lineas.forEach((l, i) => txt(l, P + 10, y + 28 + i * 20, COL.tinta, 400, 15));
+    y += hN + 8;
+  }
+
+  // Pie con datos de comprobación
+  const ord = [...evs].sort((a, b) => a.seq - b.seq);
+  const pie = [];
+  if (r.entrada && r.entrada.lat != null) pie.push(`GPS entrada: ${r.entrada.lat}, ${r.entrada.lon} (±${r.entrada.acc} m)`);
+  if (r.salida && r.salida.lat != null) pie.push(`GPS salida: ${r.salida.lat}, ${r.salida.lon} (±${r.salida.acc} m)`);
+  pie.push(`Registros nº ${ord[0].seq} a ${ord[ord.length - 1].seq} · huella ${ord[ord.length - 1].hash.slice(0, 16)}…`);
+  pie.push(`Imagen creada el ${new Date().toLocaleString('es-ES')}`);
+  y += 4;
+  pie.forEach((l, i) => txt(l, P, y + i * 15, COL.gris, 400, 11));
+  y += pie.length * 15 + P;
+
+  const out = document.createElement('canvas');
+  out.width = W * ESC; out.height = Math.ceil(y * ESC);
+  out.getContext('2d').drawImage(c, 0, 0);
+  return new Promise((res) => out.toBlob(res, 'image/jpeg', 0.9));
+}
+
+const nombreFicha = (k) => `fichaje-${k}.jpg`;
+const carpetaPosible = () => 'showDirectoryPicker' in window;
+
+async function leerCarpeta() {
+  try { return (await prom(db.transaction('ajustes').objectStore('ajustes').get('carpeta')))?.handle || null; } catch { return null; }
+}
+async function guardarCarpeta(handle) {
+  await new Promise((res, rej) => { const t = db.transaction('ajustes', 'readwrite'); t.objectStore('ajustes').put({ id: 'carpeta', handle }); t.oncomplete = res; t.onerror = () => rej(t.error); });
+}
+
+async function elegirCarpeta() {
+  try {
+    const h = await window.showDirectoryPicker({ id: 'fichaje', mode: 'readwrite', startIn: 'pictures' });
+    await guardarCarpeta(h);
+    aviso(`Carpeta elegida: ${h.name}`);
+    pintarCarpeta();
+    return h;
+  } catch (err) {
+    if (err.name !== 'AbortError') aviso('No se pudo usar esa carpeta: ' + err.message, 6000);
+    return null;
+  }
+}
+
+async function pintarCarpeta() {
+  const el = $('infoCarpeta'); if (!el) return;
+  if (!carpetaPosible()) {
+    el.textContent = 'Este móvil no deja que la app escriba en una carpeta propia. Las fichas se guardarán en «Descargas».';
+    $('bCarpeta').style.display = 'none';
+    return;
+  }
+  const h = await leerCarpeta();
+  el.textContent = h ? `Las fichas se guardan en la carpeta «${h.name}».` : 'Elige (o crea) una carpeta llamada «Fichaje» y las fichas se guardarán ahí.';
+  $('bCarpeta').textContent = h ? 'Cambiar carpeta' : 'Elegir carpeta';
+}
+
+async function permisoCarpeta(h, pedir) {
+  const op = { mode: 'readwrite' };
+  try {
+    if ((await h.queryPermission(op)) === 'granted') return true;
+    if (pedir && (await h.requestPermission(op)) === 'granted') return true;
+  } catch { /* sin permiso */ }
+  return false;
+}
+
+async function escribirFichas(dias, h) {
+  const events = await allEvents();
+  let n = 0;
+  for (const k of dias) {
+    const evs = events.filter((e) => claveDia(horaEfectiva(e)) === k);
+    if (!evs.length) continue;
+    const blob = await dibujarFicha(k, evs);
+    if (h) {
+      const fh = await h.getFileHandle(nombreFicha(k), { create: true });
+      const w = await fh.createWritable();
+      await w.write(blob); await w.close();
+    } else {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = nombreFicha(k);
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      if (dias.length > 1) await new Promise((r) => setTimeout(r, 400));
+    }
+    n++;
+  }
+  return n;
+}
+
+// Se llama al pulsar un botón, así el móvil puede pedir permiso si hace falta.
+async function guardarFichas(dias) {
+  try {
+    let h = null;
+    if (carpetaPosible()) {
+      h = await leerCarpeta();
+      if (!h) h = await elegirCarpeta();
+      else if (!(await permisoCarpeta(h, true))) h = await elegirCarpeta();
+      if (!h) return;
+    }
+    aviso('Creando la ficha…', 0);
+    const n = await escribirFichas(dias, h);
+    aviso(h ? `${n === 1 ? 'Ficha guardada' : n + ' fichas guardadas'} en la carpeta «${h.name}»` : `${n === 1 ? 'Ficha guardada' : n + ' fichas guardadas'} en «Descargas»`, 5000);
+  } catch (err) { aviso('No se pudo guardar la ficha: ' + err.message, 6000); }
+}
+
+// Tras la salida: solo si ya hay carpeta con permiso, sin preguntar nada.
+async function guardarFichaAuto(k) {
+  try {
+    if (!carpetaPosible()) return;
+    const h = await leerCarpeta();
+    if (h && await permisoCarpeta(h, false)) await escribirFichas([k], h);
+  } catch { /* se puede guardar a mano */ }
+}
+
+async function guardarTodas() {
+  const dias = [...new Set((await allEvents()).map((e) => claveDia(horaEfectiva(e))))].sort();
+  if (!dias.length) { aviso('Todavía no hay fichas.'); return; }
+  guardarFichas(dias);
+}
+
 // ---------- Fichajes ----------
 let ocupado = false;
 async function fichar(tipo) {
@@ -248,6 +573,7 @@ async function fichar(tipo) {
   try {
     const pos = await getPos();
     const e = await appendEvent({ type: tipo, ...pos });
+    if (tipo === 'salida') guardarFichaAuto(claveDia(new Date(e.ts)));
     aviso(`${NOMBRES[tipo]} guardada a las ${fmtHora(new Date(e.ts))}` + (pos.gpsError ? ` (sin GPS: ${pos.gpsError})` : ''));
     await render();
   } catch (err) {
@@ -515,6 +841,9 @@ async function init() {
       : `<span class="mal">✘ ${esc(v.msg)}</span>`;
   };
   $('bExportar').onclick = exportar;
+  $('bCarpeta').onclick = elegirCarpeta;
+  $('bTodas').onclick = guardarTodas;
+  pintarCarpeta();
   $('bRestaurar').onclick = () => $('fRestaurar').click();
   $('fRestaurar').onchange = (ev) => { const f = ev.target.files[0]; ev.target.value = ''; if (f) restaurar(f); };
   setInterval(() => { if ($('estado').className === 'trabajando') render(); }, 60000);

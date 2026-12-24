@@ -58,10 +58,25 @@
   .mes summary span::before { content:'▸ '; color:var(--gris); }
   .mes[open] summary span::before { content:'▾ '; }
   .filaMes { display:flex; justify-content:space-between; padding:3px 0 3px 16px; font-size:15px; }
+  .etiqueta { margin-top:8px; border-radius:10px; padding:6px 10px; font-size:14px; font-weight:600; }
+  .calNav { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; }
+  .calNav button { padding:8px 18px; }
+  #calRejilla { display:grid; grid-template-columns:repeat(7,1fr); gap:4px; }
+  .calCab { text-align:center; font-size:12px; color:var(--gris); }
+  .calDia { position:relative; padding:0; height:42px; font-size:15px; font-weight:500; color:#202124; background:#f8f9fa; border:1px solid transparent; }
+  .calDia i { position:absolute; left:50%; bottom:4px; width:6px; height:6px; margin-left:-3px; border-radius:50%; background:var(--verde); }
+  .c-fin { color:#80868b; background:#eceff1; }
+  .c-fes { background:#fce8e6; color:#a50e0e; } .c-vac { background:#d2e3fc; color:#174ea6; }
+  .c-lib { background:#e9d7fd; color:#5b2a9d; } .c-per { background:#ceead6; color:#0d652d; }
+  .c-fal { background:#c5221f; color:#fff; }
+  .c-duda { border:2px dashed #e37400; } .c-sin { border:2px solid #c5221f; }
+  .calDia.c-hoy { outline:2px solid var(--azul); outline-offset:1px; font-weight:800; }
+  .calLin { font-size:14px; padding:3px 0; }
+  .calPunto { display:inline-block; width:14px; height:14px; border-radius:4px; vertical-align:-2px; margin-right:6px; }
   dialog { border:0; border-radius:14px; width:min(94vw,520px); padding:16px; }
   dialog::backdrop { background:rgba(0,0,0,.5); }
   label { display:block; margin:10px 0 4px; font-weight:600; font-size:15px; }
-  select, input[type=text], input[type=datetime-local], textarea { width:100%; font:inherit; padding:10px; border:1px solid #c4c7c5; border-radius:8px; background:#fff; }
+  select, input[type=text], input[type=date], input[type=datetime-local], textarea { width:100%; font:inherit; padding:10px; border:1px solid #c4c7c5; border-radius:8px; background:#fff; }
   textarea { min-height:60px; }
   #previa { max-width:100%; border-radius:8px; margin-top:8px; display:none; }
   #aviso { display:none; position:fixed; left:12px; right:12px; bottom:calc(16px + env(safe-area-inset-bottom)); background:#202124; color:#fff; padding:14px; border-radius:10px; z-index:10; text-align:center; font-size:15px; }
@@ -96,7 +111,24 @@
   <div class="card">
     <h2>Horas extra por mes</h2>
     <div id="meses"></div>
-    <p class="peq">Cuenta cada día con entrada y salida, comparado con tu horario: de lunes a jueves 8 h 30 min (8:00-13:30 y 14:30-17:30), el viernes 6 h (8:00-14:00), y el fin de semana todo es extra. Todavía no tiene en cuenta festivos ni vacaciones.</p>
+    <p class="peq">Cuenta cada día con entrada y salida, comparado con tu horario: de lunes a jueves 8 h 30 min (8:00-13:30 y 14:30-17:30), el viernes 6 h (8:00-14:00), y el fin de semana todo es extra. Si trabajas en festivo, vacaciones o un día libre del calendario, también cuenta todo como extra.</p>
+  </div>
+
+  <div class="card">
+    <h2>Calendario</h2>
+    <div class="calNav">
+      <button class="b-sec" id="calAntes" aria-label="Mes anterior">◀</button>
+      <b id="calMes"></b>
+      <button class="b-sec" id="calDespues" aria-label="Mes siguiente">▶</button>
+    </div>
+    <div id="calRejilla"></div>
+    <div id="calLista" style="margin-top:8px"></div>
+    <div class="fila2" id="calCuentas"></div>
+    <p class="peq">Toca un día para marcar vacaciones, libre disposición, médico, puente o falta. El punto verde indica que fichaste. Lo que marques queda en el registro con su fecha y no se borra: si te equivocas, vuelve a marcar el día y vale lo último.</p>
+    <details class="peq"><summary>De dónde salen los festivos</summary>
+      <p>Festivos de Cataluña: calendario oficial de la Generalitat. Fiestas locales: Ajuntament de Palau-solità i Plegamans. Navidad (24 al 27 de diciembre): lo que has indicado tú.</p>
+      <p>Con borde naranja discontinuo: días de vacaciones o fiesta del calendario orientativo de la industria de la madera de Barcelona (2026 y 2027), firmado según el artículo 21 del convenio, que faltan por confirmar con tu empresa. No cambian las horas extra hasta que los marques.</p>
+    </details>
   </div>
 
   <div class="card">
@@ -152,6 +184,23 @@
   <div class="fila" style="margin-top:12px">
     <button class="b-sec" id="bCancelarFoto">Cancelar</button>
     <button class="b-foto" id="bGuardarFoto" style="grid-column:auto">Guardar</button>
+  </div>
+</dialog>
+
+<dialog id="dDia">
+  <h2>Marcar en el calendario</h2>
+  <p class="peq" id="diaInfo"></p>
+  <label for="sClase">¿Qué tipo de día es?</label>
+  <select id="sClase"></select>
+  <div class="fila">
+    <div><label for="diaDesde">Desde</label><input type="date" id="diaDesde"></div>
+    <div><label for="diaHasta">Hasta</label><input type="date" id="diaHasta"></div>
+  </div>
+  <label for="tDiaNota">Nota (opcional)</label>
+  <textarea id="tDiaNota" placeholder="Quién lo aprobó, motivo…"></textarea>
+  <div class="fila" style="margin-top:12px">
+    <button class="b-sec" id="bCancelarDia">Cancelar</button>
+    <button class="b-foto" id="bGuardarDia" style="grid-column:auto">Guardar</button>
   </div>
 </dialog>
 
